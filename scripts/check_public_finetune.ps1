@@ -3,8 +3,9 @@ Progress of the JHU-CROWD++ fine-tuning (scripts\public_finetune.ps1) at a glanc
 
     powershell -ExecutionPolicy Bypass -File scripts\check_public_finetune.ps1
 
-Shows what scripts\check_training.ps1 shows for this run, plus the score to beat: the published weights on
-JHU's val split (the log's epoch 0). "done:" in the status means finished.
+Shows what scripts\check_training.ps1 shows for this run, plus the score to beat (the published weights on
+JHU's val split, the log's epoch 0), any crashes, and how much system commit is free. "done:" in the status
+means finished.
 #>
 param([int]$Last = 8)
 $outDir = "results\public_finetune"
@@ -22,4 +23,23 @@ if (Test-Path $log) {
             Write-Host ("Best so far is {0:N1}% lower, at epoch {1}." -f (100 * (1 - [double]$best.val_mae / [double]$base.val_mae)), $best.epoch)
         }
     }
+}
+$crashLog = Join-Path (Split-Path -Parent $PSScriptRoot) "$outDir\crashes.log"
+if (Test-Path $crashLog) {
+    $crashes = @(Get-Content $crashLog)
+    Write-Host "Crashes so far: $($crashes.Count). Last: $($crashes[-1])"
+} else {
+    Write-Host "Crashes so far: 0"
+}
+$os = Get-CimInstance Win32_OperatingSystem
+Write-Host ("Commit free now: {0} of {1} MB" -f [int]($os.FreeVirtualMemory / 1KB), [int]($os.TotalVirtualMemorySize / 1KB))
+$gateFile = Join-Path (Split-Path -Parent $PSScriptRoot) "$outDir\memory_gate.json"
+if (Test-Path $gateFile) {
+    $gate = Get-Content $gateFile -Raw | ConvertFrom-Json
+    Write-Host ("Memory test ({0}): {1}, {2}" -f $gate.checked, $(if ($gate.passed) { "passed" } else { "FAILED" }), $gate.reason)
+}
+$final = Join-Path (Split-Path -Parent $PSScriptRoot) "$outDir\final_eval.csv"
+if (Test-Path $final) {
+    Write-Host "Final evaluation (once, on all of val and test):"
+    Import-Csv $final | Format-Table model, split, images, mae, rmse, images_tiled -AutoSize | Out-String | Write-Host
 }

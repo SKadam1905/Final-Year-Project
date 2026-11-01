@@ -109,7 +109,7 @@ def scripted_val(monkeypatch, maes):
     """Validation returns these MAEs in turn, then keeps the last one: the runs below test decisions, not learning."""
     remaining = list(maes)
 
-    def fake(model, loader, device, amp):
+    def fake(model, loader, device, amp, on_image=None):
         mae = remaining.pop(0) if len(remaining) > 1 else remaining[0]
         return {"mae": mae, "rmse": mae, "loss": mae, "preds": [], "gts": []}
 

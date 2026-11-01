@@ -52,7 +52,7 @@ def test_training_code_uses_current_apis_and_separate_datasets():
     assert "verbose" not in plateau
     assert "random_split" not in source  # it would give train and validation the same (augmenting) transform
     assert re.search(r"DataLoader\(CrowdDataset\(train_samples, train=True", source)
-    assert re.search(r"DataLoader\(CrowdDataset\(val_samples, train=False\), batch_size=1", source)
+    assert re.search(r"DataLoader\(CrowdDataset\(val_samples, train=False[^)]*\), batch_size=1", source)
 
 
 def test_the_same_seed_gives_the_same_training(processed, tmp_path):  # noqa: F811
@@ -70,7 +70,7 @@ def test_the_same_seed_gives_the_same_training(processed, tmp_path):  # noqa: F8
 def test_early_stop_marks_training_finished_and_saves_atomically(processed, tmp_path, monkeypatch, capsys):  # noqa: F811
     maes = iter([10.0, 11.0, 12.0, 13.0, 14.0, 15.0])  # the best is epoch 1, then it only gets worse
 
-    def fake_evaluate(model, loader, device, amp):
+    def fake_evaluate(model, loader, device, amp, on_image=None):
         mae = next(maes)
         return {"mae": mae, "rmse": mae, "loss": mae, "preds": [], "gts": []}
 

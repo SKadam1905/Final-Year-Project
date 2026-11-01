@@ -71,6 +71,12 @@ def choose_val_ids(ids: Iterable[str], fraction: float, seed: int = 42) -> set[s
     return set(random.Random(seed).sample(ids, n))
 
 
+def choose_subset(ids: Iterable[str], size: int, seed: int = 42) -> set[str]:
+    """A fixed random subset: the same ids for the same seed, whatever order they come in."""
+    ids = sorted(ids)
+    return set(ids) if size >= len(ids) else set(random.Random(seed).sample(ids, size))
+
+
 def split_videos(
     videos: Iterable[str],
     test_videos: Sequence[str] = (),

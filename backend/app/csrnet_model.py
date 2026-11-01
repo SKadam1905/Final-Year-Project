@@ -20,9 +20,10 @@ import numpy as np
 import torch
 from torch import nn
 
+from app.stride import OUTPUT_STRIDE, stride_aligned_size  # noqa: F401  (OUTPUT_STRIDE is imported from here too)
+
 FRONTEND_CFG = (64, 64, "M", 128, 128, "M", 256, 256, 256, "M", 512, 512, 512)
 BACKEND_CFG = (512, 512, 512, 256, 128, 64)
-OUTPUT_STRIDE = 8
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
@@ -129,16 +130,6 @@ def normalize_image(image_bgr: np.ndarray) -> np.ndarray:
     """BGR uint8 (H, W, 3) -> ImageNet-normalised RGB float32 (3, H, W)."""
     rgb = image_bgr[..., ::-1].astype(np.float32) / 255.0
     return ((rgb - IMAGENET_MEAN) / IMAGENET_STD).transpose(2, 0, 1).copy()
-
-
-def stride_aligned_size(width: int, height: int, max_width: int | None) -> tuple[int, int]:
-    """Input size (w, h): downscaled to `max_width` if wider, both sides multiples of 8."""
-    scale = min(1.0, max_width / width) if max_width else 1.0
-
-    def align(v: int) -> int:
-        return max(OUTPUT_STRIDE, round(v * scale / OUTPUT_STRIDE) * OUTPUT_STRIDE)
-
-    return align(width), align(height)
 
 
 def to_input(frame_bgr: np.ndarray, max_width: int | None) -> torch.Tensor:

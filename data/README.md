@@ -36,7 +36,8 @@ data/
 
 - **JHU-CROWD++ and NWPU-Crowd**: links, licences and unzip commands are in
   [results/PUBLIC_DATASETS.md](../results/PUBLIC_DATASETS.md). Then
-  `cd backend; ..\venv\Scripts\python.exe -m ml.prepare_dataset jhu --workers 2`.
+  `cd backend; ..\venv\Scripts\python.exe -m ml.prepare_dataset jhu_1024 --workers 2`, the size fine-tuning uses
+  (`jhu` keeps images up to 2048 px, which does not fit this laptop's memory).
 - **ShanghaiTech Part A**: the CSRNet authors' README links it on Google Drive (file id
   `16dhJn7k4FWVwByRsQAEpl9lwjuV03jVI`); it is also mirrored on Kaggle. From the project root:
 

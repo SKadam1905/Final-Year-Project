@@ -1,16 +1,19 @@
 """Phase 7 step 2: check JHU-CROWD++ after ml.prepare_dataset jhu.
 
     venv\\Scripts\\python.exe scripts\\check_jhu_dataset.py
+    venv\\Scripts\\python.exe scripts\\check_jhu_dataset.py --dataset jhu_1024 --skip-raw
 
 Raw download: every image has labels, the per-image counts agree with the head-level files, and how many
 annotated heads fall outside their image. Processed dataset: official splits kept, every density map
 sums to its annotated count, no evaluation frame anywhere. Writes:
-    results\\jhu_dataset_check.csv / .md          per split, and the images with bad annotations
-    results\\qa\\jhu_density_examples.png          samples for checking by eye (git-ignored: it shows faces)
+    results\\<dataset>_dataset_check.csv / .md    per split, and the images with bad annotations
+    results\\qa\\<dataset>_density_examples.png    samples for checking by eye (git-ignored: it shows faces)
+--skip-raw leaves out the raw download's checks, which do not depend on the prepared size.
 """
 
 from __future__ import annotations
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -27,7 +30,6 @@ from ml.dataset_index import read_index  # noqa: E402
 from report_utils import save_figure, write_table  # noqa: E402
 
 RAW = DATA_DIR / "public" / "jhu"
-PROCESSED = DATA_DIR / "processed" / "jhu"
 SPLITS = ("train", "val", "test")
 BAD_OVERSHOOT_PX = 50  # a head this far outside its image is an annotation error, not a border rounding
 
@@ -62,8 +64,8 @@ def check_raw(split: str) -> tuple[dict, list[dict]]:
     return row, bad
 
 
-def check_processed(split: str) -> dict:
-    samples = read_index(PROCESSED, [split])
+def check_processed(processed: Path, split: str) -> dict:
+    samples = read_index(processed, [split])
     errors = density_errors(samples)
     worst = max(errors)
     long_sides = np.array([max(s.width, s.height) for s in samples])
@@ -76,15 +78,16 @@ def check_processed(split: str) -> dict:
                                                                     f"{np.mean([s.height for s in samples]):.0f}"}
 
 
-def example_figure(bad: list[dict]) -> Path:
-    """Sparse, median, dense and empty training images, the largest image, and the worst annotation."""
+def example_figure(processed: Path, bad: list[dict]) -> Path:
+    """Sparse, median, dense and empty training images, the largest image, and the worst annotation (val/4282 unless
+    the raw check found another)."""
     import matplotlib.pyplot as plt
 
-    samples = read_index(PROCESSED)
+    samples = read_index(processed)
     train = sorted((s for s in samples if s.split == "train"), key=lambda s: s.count)
     positive = [s for s in train if s.count > 0]
     by_id = {s.id: s for s in samples}
-    worst = max(bad, key=lambda b: b["heads_outside"] / b["heads"])
+    worst = max(bad, key=lambda b: b["heads_outside"] / b["heads"]) if bad else {"image": "val/4282"}
     picks = [("sparse", positive[len(positive) // 20]), ("median", positive[len(positive) // 2]),
              ("dense", positive[-3]), ("no heads", train[0]),
              ("most pixels", max(samples, key=lambda s: s.width * s.height)),
@@ -100,20 +103,37 @@ def example_figure(bad: list[dict]) -> Path:
                      fontsize=10)
         ax.axis("off")
     fig.suptitle("JHU-CROWD++: ground-truth density maps over their images")
-    path = ROOT / "results" / "qa" / "jhu_density_examples.png"
+    path = ROOT / "results" / "qa" / f"{processed.name}_density_examples.png"
     path.parent.mkdir(parents=True, exist_ok=True)
     save_figure(fig, path)
     return path
 
 
 def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--dataset", default="jhu", help="folder in data/processed")
+    p.add_argument("--skip-raw", action="store_true")
+    args = p.parse_args()
+    processed = DATA_DIR / "processed" / args.dataset
+    if args.skip_raw:
+        rows = [check_processed(processed, split) for split in SPLITS]
+        for row in rows:
+            print(row)
+        longest = max(r["longest_side_px"] for r in rows)
+        write_table(ROOT / "results" / f"{args.dataset}_dataset_check", rows, f"{args.dataset}: density maps against head counts", [
+            f"Longest side {longest} px and both sides multiples of 8, with the head points scaled the same way, so every "
+            "density map still sums to its annotated count. Official splits kept. The raw download's checks are in "
+            "`results/jhu_dataset_check.md`.",
+        ])
+        print(f"figure -> {example_figure(processed, [])}")
+        return
     raw_rows, bad = [], []
     for split in SPLITS:
         row, split_bad = check_raw(split)
         raw_rows.append(row)
         bad += split_bad
         print(row, flush=True)
-    processed_rows = [check_processed(split) for split in SPLITS]
+    processed_rows = [check_processed(processed, split) for split in SPLITS]
     for row in processed_rows:
         print(row)
     bad.sort(key=lambda b: -b["heads_outside"] / b["heads"])
@@ -136,7 +156,7 @@ def main() -> None:
           f"{b['furthest_outside_px']} px" for b in bad),
         "Checked by eye (`results/qa/jhu_density_examples.png`, git-ignored): the density sits on the heads in the sparse, median, dense and largest samples, and a no-heads image (snowmen) has an empty map. val/4282 is visibly wrong: half its heads are piled in the bottom-right corner, which suggests it was labelled at a larger scale. train/0057 has a sharp-edged rectangle of higher density in its far crowd, which looks like uneven annotation.",
     ])
-    figure = example_figure(bad)
+    figure = example_figure(processed, bad)
     print(f"{total_outside} heads outside their image; {len(bad)} images with a bad annotation; figure -> {figure}")
 
 

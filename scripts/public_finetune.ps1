@@ -1,32 +1,32 @@
 <#
-Fine-tune CSRNet on JHU-CROWD++ overnight, in the background (Phase 7, step 3).
+Fine-tune CSRNet on JHU-CROWD++ overnight, within this laptop's memory limit (Phase 7, step 3).
 
-    powershell -ExecutionPolicy Bypass -File scripts\public_finetune.ps1         # start, or resume after a reboot
-    powershell -ExecutionPolicy Bypass -File scripts\check_public_finetune.ps1   # progress, best val MAE, time left
-    powershell -ExecutionPolicy Bypass -File scripts\public_finetune.ps1 -Stop   # stop (run the first line to resume)
+    powershell -ExecutionPolicy Bypass -File scripts\public_finetune.ps1 -TestOneEpoch  # one real epoch; checks memory
+    powershell -ExecutionPolicy Bypass -File scripts\public_finetune.ps1                # the overnight run (or resume it)
+    powershell -ExecutionPolicy Bypass -File scripts\check_public_finetune.ps1          # progress, best val MAE, crashes
+    powershell -ExecutionPolicy Bypass -File scripts\public_finetune.ps1 -Stop          # stop (the second line resumes)
+    powershell -ExecutionPolicy Bypass -File scripts\public_finetune_tonight.ps1        # all of it unattended
 
-Starts from the published Part A weights (backend\ml\weights\public\csrnet_partA_public.pth), never from
-scratch, and scores them on JHU's val split first: that is the MAE to beat. The result goes to
-backend\ml\weights\jhu_ft_best.pth (git-ignored). The live system keeps CSRNET_WEIGHTS from .env.
+Starts from the published Part A weights (backend\ml\weights\public\csrnet_partA_public.pth), never from scratch,
+and scores them first under exactly the same settings: that is the MAE to beat (the log's epoch 0). The result goes
+to backend\ml\weights\jhu_ft_best.pth (git-ignored). The live system keeps CSRNET_WEIGHTS from .env.
 
-Settings, for an RTX 2050 (4 GB) and 7.6 GB of RAM: batch 8 x 384 px crops with mixed precision, one
-training loader worker and none for validation, no pinned memory, atomic checkpoints. The rate starts at
-2e-6, a fifth of the from-scratch 1e-5, and halves after 5 epochs without improvement but never drops
-below 5e-7: the Part A run stopped improving below about 6e-7. Stops after 20 epochs without a better
-validation MAE, or at 150 epochs (204 s per epoch measured: about 8.5 hours). Test data and the kumbh_eval
-frames are never used here.
+Settings: images at most 1024 px on their longest side, training and evaluation (data\processed\jhu_1024: python -m
+ml.prepare_dataset jhu_1024), batch 8 x 256 px crops, mixed precision, no loader workers, atomic checkpoints. Every
+epoch is scored on the same random 200 validation images. The rate starts at 2e-6, a fifth of the from-scratch 1e-5,
+and halves after 5 epochs without improvement but never drops below 5e-7: the Part A run stopped improving below about
+6e-7. It stops after 20 epochs without a better score, or at 150 epochs. When it has finished, the best checkpoint and
+the published weights run once on all of val and test (results\public_finetune\final_eval.csv). The kumbh_eval frames
+are never used here. Memory is released before each validation, and an image that still does not fit runs in tiles.
 
-It runs hidden, so closing the terminal does not stop it. It resumes by itself after a crash, and Windows
-will not sleep while it runs. Keep the laptop plugged in, and leave the lid open unless closing it is set
-to "do nothing". After a reboot or a stop, run this script again: it continues from the last finished epoch.
+The memory rule: the overnight run starts only after -TestOneEpoch has shown that peak commit stays at least -MarginMb
+(1.5 GB) below the limit, with these same settings, and only if as much commit is free as that run needed (the test's
+use plus the margin). See results\public_finetune\memory_report.md for why commit, not free RAM or VRAM, is what matters.
 
-Memory: training commits about 6 GB (python, the CUDA libraries and the loader worker, measured). It stops
-with an out-of-memory error if Windows cannot provide that, which happens when other programs hold the rest
-and the page file's drive is too full for it to grow. So it refuses to start without 8 GB of headroom.
-An automatic page file on the system drive also grows when training starts (7.5 GB measured), keeps that
-size until a reboot, and can fill the drive, so with one the script asks for 10 GB free on that drive. Best
-fix: put the page file on another drive, or reboot (it usually shrinks) and close heavy programs. Use
--AllowLowSystemDrive to start anyway.
+It runs hidden, so closing the terminal does not stop it. It resumes by itself after a crash (and stops after 3
+identical ones: scripts\train_loop.ps1), and Windows will not sleep while it runs. Keep the laptop plugged in, and leave
+the lid open unless closing it is set to "do nothing". After a reboot or a stop, run this script again: it continues
+from the last finished epoch.
 #>
 param(
     [int]$Epochs = 150,
@@ -35,10 +35,15 @@ param(
     [double]$Lr = 2e-6,
     [double]$MinLr = 5e-7,
     [int]$BatchSize = 8,
-    [int]$Crop = 384,
+    [int]$Crop = 256,
+    [int]$MaxSide = 1024,
+    [int]$ValSubset = 200,
+    [int]$MarginMb = 1500,
+    [int]$ExpectedUseMb = 2000,  # what -TestOneEpoch needs before it has measured anything
+    [int]$MinSystemDriveFreeMb = 6000,
+    [switch]$TestOneEpoch,
     [switch]$Stop,
-    [switch]$AllowBattery,
-    [switch]$AllowLowSystemDrive
+    [switch]$AllowBattery
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -46,6 +51,8 @@ $name = "jhu_ft"
 $outDir = "results\public_finetune"
 $out = Join-Path $root $outDir
 $pidFile = Join-Path $out "train.pid"
+$gateFile = Join-Path $out "memory_gate.json"
+$label = "batch $BatchSize, crop $Crop, longest side $MaxSide, validation subset $ValSubset"
 
 function Get-Trainer {
     Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -match 'ml\.train_csrnet' -and $_.CommandLine -match "--name $name" }
@@ -63,39 +70,80 @@ if ($Stop) {
 }
 
 if ($loopAlive) { throw "Fine-tuning is already running (loop PID $(Get-Content $pidFile)). Check it with: powershell -ExecutionPolicy Bypass -File scripts\check_public_finetune.ps1" }
-$data = "..\data\processed\jhu"
+$data = "..\data\processed\jhu_$MaxSide"
 $init = "ml\weights\public\csrnet_partA_public.pth"
 if (-not (Test-Path (Join-Path $root "backend\$data\index.csv"))) {
-    throw "No processed JHU dataset. Run first: cd backend; ..\venv\Scripts\python.exe -m ml.prepare_dataset jhu --workers 2"
+    throw "No processed dataset at $data. Run first: cd backend; ..\venv\Scripts\python.exe -m ml.prepare_dataset jhu_$MaxSide --workers 2"
 }
 if (-not (Test-Path (Join-Path $root "backend\$init"))) { throw "Published weights not found: backend\$init" }
 $demo = Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue
 if ($demo) { throw "The demo backend is using the GPU. Stop it first: powershell -ExecutionPolicy Bypass -File scripts\stop_demo.ps1" }
 $battery = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($battery -and $battery.BatteryStatus -eq 1 -and -not $AllowBattery) {
-    throw "The laptop is on battery ($($battery.EstimatedChargeRemaining)%): plug it in first. Training all night needs mains power, and the GPU slows down on battery."
+    throw "The laptop is on battery ($($battery.EstimatedChargeRemaining)%): plug it in first. Training needs mains power, and the GPU slows down on battery."
 }
+
 $os = Get-CimInstance Win32_OperatingSystem
 $freeCommitMb = [int]($os.FreeVirtualMemory / 1KB)
+$limitMb = [int]($os.TotalVirtualMemorySize / 1KB)
 $systemDrive = $env:SystemDrive.TrimEnd(":")
 $systemFreeMb = [int]((Get-PSDrive $systemDrive).Free / 1MB)
 $pageDrive = (Get-CimInstance Win32_PageFileUsage | Select-Object -First 1).Name.Substring(0, 1)
-$pageRoomMb = [int]((Get-PSDrive $pageDrive).Free / 1MB)  # the page file can grow into this
-$autoOnSystem = ($pageDrive -eq $systemDrive) -and (Get-CimInstance Win32_ComputerSystem).AutomaticManagedPagefile
-if ($autoOnSystem -and $systemFreeMb -lt 10000 -and -not $AllowLowSystemDrive) {
-    throw "Only $systemFreeMb MB free on ${systemDrive}:, and the automatic page file there grows when training starts (7.5 GB measured). It would fill the drive and slow or break other programs. Move the page file to another drive, or reboot (it usually shrinks) and close heavy programs. To start anyway: -AllowLowSystemDrive"
+if (($pageDrive -eq $systemDrive) -and (Get-CimInstance Win32_ComputerSystem).AutomaticManagedPagefile -and $systemFreeMb -lt $MinSystemDriveFreeMb) {
+    throw "Only $systemFreeMb MB free on ${systemDrive}:, and the automatic page file there grows when commit runs short and stays that size until a reboot. It could fill the drive and break other programs. Free space on ${systemDrive}: or restart first."
 }
-if ($freeCommitMb + $pageRoomMb -lt 8000) {
-    throw "Not enough memory headroom: $freeCommitMb MB of commit free plus $pageRoomMb MB free on ${pageDrive}:; training needs about 6 GB and this script asks for 8 GB. Close Chrome and other heavy programs, or free space on ${pageDrive}:."
+if ($TestOneEpoch) {
+    $needMb = $ExpectedUseMb + $MarginMb
+} else {
+    if (-not (Test-Path $gateFile)) { throw "No memory test yet. Run first: powershell -ExecutionPolicy Bypass -File scripts\public_finetune.ps1 -TestOneEpoch" }
+    $gate = Get-Content $gateFile -Raw | ConvertFrom-Json
+    if (-not $gate.passed) { throw "The memory test failed ($($gate.reason); $($gate.checked)), so the overnight run stays off. Free commit and run -TestOneEpoch again." }
+    if ($gate.label -ne $label) { throw "The memory test was for other settings ($($gate.label)). Run -TestOneEpoch again for: $label" }
+    $needMb = [int]$gate.run_uses_mb + $MarginMb
+}
+if ($freeCommitMb -lt $needMb) {
+    throw "Only $freeCommitMb MB of commit is free (limit $limitMb MB) and this needs $needMb MB: what the run uses plus the $MarginMb MB margin. Close programs such as Chrome, VS Code and Claude Code, and start this again from a plain PowerShell window."
 }
 
 New-Item -ItemType Directory -Force $out | Out-Null
+$extra = "--init $init --baseline-val --lr $Lr --min-lr $MinLr --patience $Patience --val-workers 0 --val-max-side $MaxSide --val-subset $ValSubset"
+if ($TestOneEpoch) {
+    if (Test-Path (Join-Path $root "backend\ml\weights\${name}_last.pth")) {
+        throw "A run already exists (backend\ml\weights\${name}_last.pth), so this would measure no full epoch. Move the $name checkpoints and $outDir\train_log.csv away to test again."
+    }
+    foreach ($old in "memory_log.csv", "memory_gate.json") { if (Test-Path (Join-Path $out $old)) { Remove-Item (Join-Path $out $old) } }
+    $runEpochs = 1
+    $minFree = 0
+} else {
+    $extra += " --final-eval ..\$outDir\final_eval.csv"
+    $runEpochs = $Epochs
+    $minFree = $needMb
+}
 if (Test-Path (Join-Path $root "backend\ml\weights\${name}_last.pth")) { Write-Host "Resuming from backend\ml\weights\${name}_last.pth" }
-$extra = "--init $init --baseline-val --lr $Lr --min-lr $MinLr --patience $Patience --val-workers 0"
 $loop = Join-Path $PSScriptRoot "train_loop.ps1"
-$arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$loop`" -Epochs $Epochs -EarlyStop $EarlyStop -BatchSize $BatchSize " +
-             "-Crop $Crop -Workers 1 -Data `"$data`" -Name $name -OutDir `"$outDir`" -Extra `"$extra`" -KeepAwake"
+$arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$loop`" -Epochs $runEpochs -EarlyStop $EarlyStop -BatchSize $BatchSize " +
+             "-Crop $Crop -Workers 0 -Data `"$data`" -Name $name -OutDir `"$outDir`" -Extra `"$extra`" -MinFreeCommitMb $minFree -KeepAwake"
 $process = Start-Process -FilePath "powershell.exe" -ArgumentList $arguments -WindowStyle Hidden -PassThru
 $process.Id | Set-Content $pidFile
-Write-Host "Fine-tuning started in the background (loop PID $($process.Id))."
-Write-Host "Check it with: powershell -ExecutionPolicy Bypass -File scripts\check_public_finetune.ps1"
+
+if (-not $TestOneEpoch) {
+    Write-Host "Fine-tuning started in the background (loop PID $($process.Id); needs $needMb MB of commit, $freeCommitMb MB free)."
+    Write-Host "Check it with: powershell -ExecutionPolicy Bypass -File scripts\check_public_finetune.ps1"
+    exit 0
+}
+
+Write-Host "Testing one real epoch and validation with: $label"
+Write-Host "Commit before it: $freeCommitMb MB free of $limitMb MB. This takes a few minutes."
+$process.WaitForExit()
+Remove-Item $pidFile -ErrorAction SilentlyContinue
+Write-Host (Get-Content (Join-Path $out "train_status.txt") -Raw).TrimEnd()
+Push-Location (Join-Path $root "backend")
+& "..\venv\Scripts\python.exe" -m ml.memory_report gate "..\$outDir\memory_log.csv" --margin-mb $MarginMb --out "..\$outDir\memory_gate.json" --label "$label"
+$passed = $LASTEXITCODE -eq 0
+Pop-Location
+if ($passed) {
+    Write-Host "Memory test passed. Start the overnight run with: powershell -ExecutionPolicy Bypass -File scripts\public_finetune.ps1"
+    exit 0
+}
+Write-Host "Memory test FAILED: the overnight run stays off."
+exit 1

@@ -4,6 +4,7 @@
     python -m ml.prepare_dataset shanghaitech_b         # data/shanghaitech (Part B) -> data/processed/shanghaitech_b
     python -m ml.prepare_dataset qnrf                   # data/ucf_qnrf -> data/processed/ucf_qnrf (long side <= 2048)
     python -m ml.prepare_dataset jhu --workers 2        # data/public/jhu -> data/processed/jhu (long side <= 2048)
+    python -m ml.prepare_dataset jhu_1024 --workers 2   # ... -> data/processed/jhu_1024 (long side <= 1024)
     python -m ml.prepare_dataset india --test-videos shirdi_01 --val-videos pandharpur_02
 
 Each image is resized so both sides are multiples of 8 (and the long side <= --max-side);
@@ -26,15 +27,17 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-import cv2
-import numpy as np
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # before numpy: saves about 350 MB of commit per process (ml.train_csrnet)
 
-from app.config import DATA_DIR
-from app.csrnet_model import OUTPUT_STRIDE, stride_aligned_size
-from app.image_io import read_image, write_image
-from ml.annotations import load_jhu_gt, load_points_json, load_qnrf_mat, load_shanghaitech_mat
-from ml.dataset_index import Sample, choose_val_ids, split_videos, write_index
-from ml.density_maps import density_map, sum_pool
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+
+from app.config import DATA_DIR  # noqa: E402
+from app.image_io import read_image, write_image  # noqa: E402
+from app.stride import OUTPUT_STRIDE, stride_aligned_size  # noqa: E402
+from ml.annotations import load_jhu_gt, load_points_json, load_qnrf_mat, load_shanghaitech_mat  # noqa: E402
+from ml.dataset_index import Sample, choose_val_ids, split_videos, write_index  # noqa: E402
+from ml.density_maps import density_map, sum_pool  # noqa: E402
 
 LOADERS = {"shanghaitech": load_shanghaitech_mat, "qnrf": load_qnrf_mat, "jhu": load_jhu_gt,
            "json": lambda p: load_points_json(p).points}
@@ -43,6 +46,7 @@ DEFAULTS = {  # dataset -> (raw root, processed folder name, default max side)
     "shanghaitech_b": (DATA_DIR / "shanghaitech", "shanghaitech_b", None),
     "qnrf": (DATA_DIR / "ucf_qnrf", "ucf_qnrf", 2048),
     "jhu": (DATA_DIR / "public" / "jhu", "jhu", 2048),  # 2048: the limit in JHU's own preparation code
+    "jhu_1024": (DATA_DIR / "public" / "jhu", "jhu_1024", 1024),  # what fits this laptop's commit limit
     "india": (DATA_DIR / "india_dataset" / "frames", "india", None),
 }
 
@@ -159,7 +163,7 @@ def assign_splits(items: list[RawItem], args: argparse.Namespace) -> list[RawIte
             test_fraction=args.test_fraction, val_fraction=args.val_fraction, seed=args.seed,
         )
         return [replace(i, split=split_of[i.video]) for i in items]
-    if args.dataset == "jhu":
+    if args.dataset in ("jhu", "jhu_1024"):
         return items  # official train/val/test
     val_ids = choose_val_ids([i.id for i in items if i.split == "train"], args.val_fraction, args.seed)
     return [replace(i, split="val") if i.id in val_ids else i for i in items]
@@ -199,7 +203,7 @@ def main(argv=None) -> None:
         items = find_shanghaitech(args.root, prefer="part_b" if args.dataset == "shanghaitech_b" else "part_a")
     elif args.dataset == "qnrf":
         items = find_qnrf(args.root)
-    elif args.dataset == "jhu":
+    elif args.dataset in ("jhu", "jhu_1024"):
         items = find_jhu(args.root)
     else:
         items = find_point_json(args.root, args.annotations)

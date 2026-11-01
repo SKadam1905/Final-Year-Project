@@ -2,6 +2,9 @@
 
 Training crops are aligned to the 8-pixel grid, so cropping and flipping the 1/8-resolution
 density map stays exact and the crop's head count is simply the sum of its density.
+
+Evaluation can cap the longest side (max_side): whole images are what fill the GPU, and VRAM is also
+system commit on Windows (ml.memory_report). The density map is rescaled so its sum, the count, is unchanged.
 """
 
 from __future__ import annotations
@@ -13,9 +16,10 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from app.csrnet_model import OUTPUT_STRIDE, normalize_image
+from app.csrnet_model import OUTPUT_STRIDE, normalize_image, stride_aligned_size
 from app.image_io import read_image
 from ml.dataset_index import Sample
+from ml.memory_report import retry_on_memory
 
 PAD_BGR = (104, 116, 124)  # ImageNet mean colour: padding normalises to ~0
 
@@ -40,6 +44,30 @@ def random_crop(image: np.ndarray, density: np.ndarray, crop: int) -> tuple[np.n
     return image, density
 
 
+def capped_size(width: int, height: int, max_side: int | None) -> tuple[int, int]:
+    """(w, h) after limiting the longest side to about max_side, both multiples of 8; unchanged if already within it."""
+    if not max_side or max(width, height) <= max_side:
+        return width, height
+    return stride_aligned_size(width, height, round(width * max_side / max(width, height)))
+
+
+def limit_longest_side(image: np.ndarray, max_side: int | None) -> np.ndarray:
+    h, w = image.shape[:2]
+    new_w, new_h = capped_size(w, h, max_side)
+    return image if (new_w, new_h) == (w, h) else cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+
+def fit_longest_side(image: np.ndarray, density: np.ndarray, max_side: int | None) -> tuple[np.ndarray, np.ndarray]:
+    """Image and its 1/8-resolution density map with the longest side limited; the map's sum, the count, is kept."""
+    resized = limit_longest_side(image, max_side)
+    if resized is image:
+        return image, density
+    h, w = resized.shape[:2]
+    small = cv2.resize(density, (w // OUTPUT_STRIDE, h // OUTPUT_STRIDE), interpolation=cv2.INTER_AREA)
+    total, new_total = float(density.sum()), float(small.sum())
+    return resized, small * (total / new_total) if new_total > 0 else small
+
+
 class CrowdDataset(Dataset):
     """Yields (image [3,H,W], density [1,H/8,W/8], count).
 
@@ -54,6 +82,7 @@ class CrowdDataset(Dataset):
         hflip: bool = True,
         color_jitter: bool = True,
         grayscale_p: float = 0.1,
+        max_side: int | None = None,  # evaluation only: limit the longest side (training takes crops)
     ) -> None:
         if crop_size % OUTPUT_STRIDE:
             raise ValueError(f"crop_size must be a multiple of {OUTPUT_STRIDE}")
@@ -63,11 +92,15 @@ class CrowdDataset(Dataset):
         self.hflip = hflip
         self.color_jitter = color_jitter
         self.grayscale_p = grayscale_p
+        self.max_side = max_side
 
     def __len__(self) -> int:
         return len(self.samples)
 
     def __getitem__(self, index: int):
+        return retry_on_memory(lambda: self._load(index))
+
+    def _load(self, index: int):
         sample = self.samples[index]
         image = read_image(sample.image)
         density = np.load(sample.density)
@@ -79,6 +112,8 @@ class CrowdDataset(Dataset):
         if self.train:
             image, density = self._augment(image, density)
             count = float(density.sum())
+        else:
+            image, density = fit_longest_side(image, density, self.max_side)
         return (
             torch.from_numpy(normalize_image(image)),
             torch.from_numpy(np.ascontiguousarray(density, dtype=np.float32))[None],
