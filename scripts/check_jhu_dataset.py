@@ -134,6 +134,7 @@ def main() -> None:
         "as published. Validation and test scores compare counts only, so these do not affect them:",
         *(f"{b['image']} ({b['size']}): {b['heads_outside']} of {b['heads']} heads outside, furthest "
           f"{b['furthest_outside_px']} px" for b in bad),
+        "Checked by eye (`results/qa/jhu_density_examples.png`, git-ignored): the density sits on the heads in the sparse, median, dense and largest samples, and a no-heads image (snowmen) has an empty map. val/4282 is visibly wrong: half its heads are piled in the bottom-right corner, which suggests it was labelled at a larger scale. train/0057 has a sharp-edged rectangle of higher density in its far crowd, which looks like uneven annotation.",
     ])
     figure = example_figure(bad)
     print(f"{total_outside} heads outside their image; {len(bad)} images with a bad annotation; figure -> {figure}")

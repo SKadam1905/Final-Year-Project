@@ -13,7 +13,8 @@ Settings, for an RTX 2050 (4 GB) and 7.6 GB of RAM: batch 8 x 384 px crops with 
 training loader worker and none for validation, no pinned memory, atomic checkpoints. The rate starts at
 2e-6, a fifth of the from-scratch 1e-5, and halves after 5 epochs without improvement but never drops
 below 5e-7: the Part A run stopped improving below about 6e-7. Stops after 20 epochs without a better
-validation MAE, or at 150 epochs (about 9 hours). Test data and the kumbh_eval frames are never used here.
+validation MAE, or at 150 epochs (204 s per epoch measured: about 8.5 hours). Test data and the kumbh_eval
+frames are never used here.
 
 It runs hidden, so closing the terminal does not stop it. It resumes by itself after a crash, and Windows
 will not sleep while it runs. Keep the laptop plugged in, and leave the lid open unless closing it is set
@@ -21,8 +22,11 @@ to "do nothing". After a reboot or a stop, run this script again: it continues f
 
 Memory: training commits about 6 GB (python, the CUDA libraries and the loader worker, measured). It stops
 with an out-of-memory error if Windows cannot provide that, which happens when other programs hold the rest
-and the system drive is too full for the page file to grow. So it refuses to start without 8 GB of headroom:
-close Chrome and other heavy programs, or free space on the system drive.
+and the page file's drive is too full for it to grow. So it refuses to start without 8 GB of headroom.
+An automatic page file on the system drive also grows when training starts (7.5 GB measured), keeps that
+size until a reboot, and can fill the drive, so with one the script asks for 10 GB free on that drive. Best
+fix: put the page file on another drive, or reboot (it usually shrinks) and close heavy programs. Use
+-AllowLowSystemDrive to start anyway.
 #>
 param(
     [int]$Epochs = 150,
@@ -33,7 +37,8 @@ param(
     [int]$BatchSize = 8,
     [int]$Crop = 384,
     [switch]$Stop,
-    [switch]$AllowBattery
+    [switch]$AllowBattery,
+    [switch]$AllowLowSystemDrive
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -72,11 +77,17 @@ if ($battery -and $battery.BatteryStatus -eq 1 -and -not $AllowBattery) {
 }
 $os = Get-CimInstance Win32_OperatingSystem
 $freeCommitMb = [int]($os.FreeVirtualMemory / 1KB)
-$systemFreeMb = [int]((Get-PSDrive $env:SystemDrive.TrimEnd(":")).Free / 1MB)  # the page file grows into this
-if ($freeCommitMb + $systemFreeMb -lt 8000) {
-    throw "Not enough memory headroom: $freeCommitMb MB of commit free plus $systemFreeMb MB free on $env:SystemDrive; training needs about 6 GB and this script asks for 8 GB. Close Chrome and other heavy programs, or free space on $env:SystemDrive."
+$systemDrive = $env:SystemDrive.TrimEnd(":")
+$systemFreeMb = [int]((Get-PSDrive $systemDrive).Free / 1MB)
+$pageDrive = (Get-CimInstance Win32_PageFileUsage | Select-Object -First 1).Name.Substring(0, 1)
+$pageRoomMb = [int]((Get-PSDrive $pageDrive).Free / 1MB)  # the page file can grow into this
+$autoOnSystem = ($pageDrive -eq $systemDrive) -and (Get-CimInstance Win32_ComputerSystem).AutomaticManagedPagefile
+if ($autoOnSystem -and $systemFreeMb -lt 10000 -and -not $AllowLowSystemDrive) {
+    throw "Only $systemFreeMb MB free on ${systemDrive}:, and the automatic page file there grows when training starts (7.5 GB measured). It would fill the drive and slow or break other programs. Move the page file to another drive, or reboot (it usually shrinks) and close heavy programs. To start anyway: -AllowLowSystemDrive"
 }
-if ($systemFreeMb -lt 3000) { Write-Warning "Only $systemFreeMb MB free on $env:SystemDrive. The page file may fill it; free some space if you can." }
+if ($freeCommitMb + $pageRoomMb -lt 8000) {
+    throw "Not enough memory headroom: $freeCommitMb MB of commit free plus $pageRoomMb MB free on ${pageDrive}:; training needs about 6 GB and this script asks for 8 GB. Close Chrome and other heavy programs, or free space on ${pageDrive}:."
+}
 
 New-Item -ItemType Directory -Force $out | Out-Null
 if (Test-Path (Join-Path $root "backend\ml\weights\${name}_last.pth")) { Write-Host "Resuming from backend\ml\weights\${name}_last.pth" }

@@ -34,7 +34,7 @@ $rows | Select-Object -Last $Last | Format-Table epoch, train_loss, val_loss, va
 
 $best = $rows | Sort-Object { [double]$_.val_mae } | Select-Object -First 1
 $epoch = [int]($rows | Select-Object -Last 1).epoch
-$recent = $rows | Select-Object -Last 10 | ForEach-Object { [double]$_.seconds }
+$recent = $rows | Where-Object { [int]$_.epoch -gt 0 } | Select-Object -Last 10 | ForEach-Object { [double]$_.seconds }  # epoch 0 is only a baseline score
 $perEpoch = ($recent | Measure-Object -Average).Average
 $maxEpochs = $MaxEpochs; $patience = $Patience
 $cmd = if ($trainer) { $trainer.CommandLine } else { "" }
