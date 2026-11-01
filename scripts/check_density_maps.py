@@ -26,6 +26,15 @@ DATASETS = {"ShanghaiTech Part A (adaptive kernels)": ROOT / "data" / "processed
             "ShanghaiTech Part B (sigma 15)": ROOT / "data" / "processed" / "shanghaitech_b"}
 
 
+def density_errors(samples) -> list[tuple[float, str, float, float]]:
+    """(relative error, id, heads, map sum) per sample: a map must sum to its annotated head count."""
+    errors = []
+    for s in samples:
+        total = float(np.load(s.density).astype(np.float64).sum())
+        errors.append((abs(total - s.count) / max(s.count, 1.0), s.id, s.count, total))
+    return errors
+
+
 def main() -> None:
     rows, examples = [], []
     worst_overall = (0.0, "")
@@ -35,11 +44,7 @@ def main() -> None:
             continue
         for split in ("train", "val", "test"):
             samples = read_index(root, [split])
-            errors = []
-            for s in samples:
-                total = float(np.load(s.density).astype(np.float64).sum())
-                error = abs(total - s.count) / max(s.count, 1.0)
-                errors.append((error, s.id, s.count, total))
+            errors = density_errors(samples)
             worst = max(errors)
             worst_overall = max(worst_overall, (worst[0], f"{name} {split} {worst[1]}"))
             rows.append({"dataset": name, "split": split, "images": len(samples),

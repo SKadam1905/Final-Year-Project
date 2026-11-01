@@ -3,6 +3,7 @@
     python -m ml.prepare_dataset shanghaitech           # data/shanghaitech (Part A) -> data/processed/shanghaitech_a
     python -m ml.prepare_dataset shanghaitech_b         # data/shanghaitech (Part B) -> data/processed/shanghaitech_b
     python -m ml.prepare_dataset qnrf                   # data/ucf_qnrf -> data/processed/ucf_qnrf (long side <= 2048)
+    python -m ml.prepare_dataset jhu --workers 2        # data/public/jhu -> data/processed/jhu (long side <= 2048)
     python -m ml.prepare_dataset india --test-videos shirdi_01 --val-videos pandharpur_02
 
 Each image is resized so both sides are multiples of 8 (and the long side <= --max-side);
@@ -11,8 +12,8 @@ sigma of 15 px for ShanghaiTech Part B, as in the CSRNet paper), then sum-pooled
 resolution (CSRNet's output stride), which keeps the count exact.
 
 Splits: ShanghaiTech/QNRF keep their official train/test and carve `val` out of train
-(--val-fraction). The India dataset is split by whole video (--test-videos/--val-videos,
-or --test-fraction/--val-fraction of the videos).
+(--val-fraction). JHU-CROWD++ keeps its official train/val/test. The India dataset is split by
+whole video (--test-videos/--val-videos, or --test-fraction/--val-fraction of the videos).
 """
 
 from __future__ import annotations
@@ -31,15 +32,17 @@ import numpy as np
 from app.config import DATA_DIR
 from app.csrnet_model import OUTPUT_STRIDE, stride_aligned_size
 from app.image_io import read_image, write_image
-from ml.annotations import load_points_json, load_qnrf_mat, load_shanghaitech_mat
+from ml.annotations import load_jhu_gt, load_points_json, load_qnrf_mat, load_shanghaitech_mat
 from ml.dataset_index import Sample, choose_val_ids, split_videos, write_index
 from ml.density_maps import density_map, sum_pool
 
-LOADERS = {"shanghaitech": load_shanghaitech_mat, "qnrf": load_qnrf_mat, "json": lambda p: load_points_json(p).points}
+LOADERS = {"shanghaitech": load_shanghaitech_mat, "qnrf": load_qnrf_mat, "jhu": load_jhu_gt,
+           "json": lambda p: load_points_json(p).points}
 DEFAULTS = {  # dataset -> (raw root, processed folder name, default max side)
     "shanghaitech": (DATA_DIR / "shanghaitech", "shanghaitech_a", None),
     "shanghaitech_b": (DATA_DIR / "shanghaitech", "shanghaitech_b", None),
     "qnrf": (DATA_DIR / "ucf_qnrf", "ucf_qnrf", 2048),
+    "jhu": (DATA_DIR / "public" / "jhu", "jhu", 2048),  # 2048: the limit in JHU's own preparation code
     "india": (DATA_DIR / "india_dataset" / "frames", "india", None),
 }
 
@@ -98,6 +101,19 @@ def find_qnrf(root: Path) -> list[RawItem]:
     return items
 
 
+def find_jhu(root: Path) -> list[RawItem]:
+    base = _find_base(root, "train", prefer="jhu")
+    items = []
+    for split in ("train", "val", "test"):
+        images = sorted((base / split / "images").glob("*.jpg"))  # val/images also holds a stray val.txt
+        gt_files = {p.stem for p in (base / split / "gt").glob("*.txt")}
+        if not images or {p.stem for p in images} != gt_files:
+            raise FileNotFoundError(f"{base / split}: images/*.jpg and gt/*.txt should match one to one "
+                                    f"({len(images)} images, {len(gt_files)} gt files)")
+        items += [RawItem(f"{split}_{p.stem}", split, p, base / split / "gt" / f"{p.stem}.txt", "jhu") for p in images]
+    return items
+
+
 def find_point_json(frames_root: Path, annotations_root: Path) -> list[RawItem]:
     items = []
     for ann_path in sorted(annotations_root.glob("*/*.json")):
@@ -143,6 +159,8 @@ def assign_splits(items: list[RawItem], args: argparse.Namespace) -> list[RawIte
             test_fraction=args.test_fraction, val_fraction=args.val_fraction, seed=args.seed,
         )
         return [replace(i, split=split_of[i.video]) for i in items]
+    if args.dataset == "jhu":
+        return items  # official train/val/test
     val_ids = choose_val_ids([i.id for i in items if i.split == "train"], args.val_fraction, args.seed)
     return [replace(i, split="val") if i.id in val_ids else i for i in items]
 
@@ -181,6 +199,8 @@ def main(argv=None) -> None:
         items = find_shanghaitech(args.root, prefer="part_b" if args.dataset == "shanghaitech_b" else "part_a")
     elif args.dataset == "qnrf":
         items = find_qnrf(args.root)
+    elif args.dataset == "jhu":
+        items = find_jhu(args.root)
     else:
         items = find_point_json(args.root, args.annotations)
     if not items:

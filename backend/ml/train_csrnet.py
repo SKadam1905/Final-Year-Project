@@ -10,9 +10,16 @@
     # Continue an interrupted run
     python -m ml.train_csrnet --data ../data/processed/shanghaitech_a --name parta --resume
 
+    # Fine-tune the published Part A weights on JHU-CROWD++ (scripts/public_finetune.ps1 runs this overnight)
+    python -m ml.train_csrnet --data ../data/processed/jhu --init ml/weights/public/csrnet_partA_public.pth \
+        --name jhu_ft --lr 2e-6 --min-lr 5e-7 --patience 5 --baseline-val --early-stop 20 --workers 1 --val-workers 0
+
 Model selection uses the `val` split (carved out of train by ml.prepare_dataset), never
 `test`, so the test MAE reported by ml.evaluate is a genuinely held-out number.
 Outputs in --out: <name>_best.pth, <name>_last.pth (resumable) and <name>_log.csv.
+With --baseline-val the --init weights are scored on `val` first (log row "epoch 0") and are the MAE
+to beat: if no epoch beats them, <name>_best.pth is simply the --init weights. The kumbh_eval frames
+are the final test of every model, so training refuses any dataset that contains them.
 """
 
 from __future__ import annotations
@@ -30,10 +37,12 @@ import torch
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
-from app.config import WEIGHTS_DIR
+from app.config import DATA_DIR, WEIGHTS_DIR
 from app.csrnet_model import CSRNet, extract_state_dict, resolve_device
 from ml.dataset_index import read_index
 from ml.datasets import CrowdDataset
+
+EVAL_DIR = DATA_DIR / "eval"  # data/eval/frames/kumbh_eval: scored on, never trained on
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -48,13 +57,18 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--lr", type=float, default=1e-5)
     p.add_argument("--weight-decay", type=float, default=1e-4)
     p.add_argument("--patience", type=int, default=10, help="epochs without val improvement before halving the LR")
+    p.add_argument("--min-lr", type=float, default=0.0, help="the learning rate is never halved below this")
     p.add_argument("--freeze-frontend-epochs", type=int, default=0, help="keep VGG-16 frozen for the first N epochs")
     p.add_argument("--init", type=Path, help="start from these weights, e.g. the Part A model for fine-tuning")
+    p.add_argument("--baseline-val", action="store_true",
+                   help="with --init: score the starting weights on val first; epochs must beat that MAE")
     p.add_argument("--resume", action="store_true", help="continue from <out>/<name>_last.pth")
     p.add_argument("--early-stop", type=int, default=0,
                    help="stop when the validation MAE has not improved for this many epochs (0 = never)")
     p.add_argument("--val-every", type=int, default=1)
     p.add_argument("--workers", type=int, default=2)
+    p.add_argument("--val-workers", type=int, help="loader workers for validation (default: --workers); "
+                                                   "0 saves a process's memory on low-RAM machines")
     p.add_argument("--no-pin-memory", action="store_true",
                    help="do not page-lock batches in RAM (use on low-memory machines: it saves RAM, costs little)")
     p.add_argument("--device", default="auto")
@@ -63,6 +77,23 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--no-pretrained", action="store_true", help=argparse.SUPPRESS)  # tests: skip VGG download
     p.add_argument("--max-steps", type=int, help=argparse.SUPPRESS)  # tests: cap steps per epoch
     return p.parse_args(argv)
+
+
+def reject_evaluation_frames(samples) -> None:
+    """The kumbh_eval frames must stay unseen by every model, whatever dataset they are copied into."""
+    eval_dir = EVAL_DIR.resolve()
+    leaked = [s.id for s in samples if "kumbh_eval" in s.id or "kumbh_eval" in Path(s.image).as_posix()
+              or Path(s.image).resolve().is_relative_to(eval_dir)]
+    if leaked:
+        raise SystemExit(f"refusing to train: {len(leaked)} sample(s) come from the evaluation frames, "
+                         f"e.g. {leaked[0]}")
+
+
+def free_gpu_cache(device: torch.device) -> None:
+    """Hand back cached memory between training (small crops) and validation (whole images), which
+    want differently sized blocks on a 4 GB card."""
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
 
 
 def train_one_epoch(model, loader, optimizer, scaler, device, amp: bool, max_steps: int | None = None) -> float:
@@ -151,20 +182,26 @@ def main(argv=None) -> None:
     val_samples = [s for root in args.data for s in read_index(root, ["val"])]
     if not train_samples or not val_samples:
         raise SystemExit("need both train and val samples; re-run ml.prepare_dataset with --val-fraction > 0")
+    reject_evaluation_frames(train_samples + val_samples)
+    if args.baseline_val and not args.init:
+        raise SystemExit("--baseline-val needs --init: it scores the starting weights")
 
     loader_kwargs = dict(num_workers=args.workers, pin_memory=device.type == "cuda" and not args.no_pin_memory,
                          persistent_workers=args.workers > 0)
     train_loader = DataLoader(CrowdDataset(train_samples, train=True, crop_size=args.crop),
                               batch_size=args.batch_size, shuffle=True,
                               drop_last=len(train_samples) >= args.batch_size, **loader_kwargs)
-    val_loader = DataLoader(CrowdDataset(val_samples, train=False), batch_size=1, **loader_kwargs)
+    val_workers = args.workers if args.val_workers is None else args.val_workers
+    val_loader = DataLoader(CrowdDataset(val_samples, train=False), batch_size=1, **{
+        **loader_kwargs, "num_workers": val_workers, "persistent_workers": val_workers > 0})
 
     model = CSRNet(pretrained_frontend=not (args.no_pretrained or args.init or args.resume))
     if args.init:
         model.load_state_dict(extract_state_dict(torch.load(args.init, map_location="cpu", weights_only=True)))
     model.to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=args.patience)
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=args.patience,
+                                                           min_lr=args.min_lr)
     scaler = torch.amp.GradScaler(device.type, enabled=amp)
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -195,13 +232,26 @@ def main(argv=None) -> None:
         log = csv.writer(log_file)
         if new_log:
             log.writerow(["epoch", "train_loss", "val_loss", "val_mae", "val_rmse", "lr", "seconds"])
+        if args.baseline_val and not args.resume:
+            started = time.perf_counter()
+            base = evaluate_counts(model, val_loader, device, amp)
+            best_mae, best_epoch = base["mae"], 0
+            save_atomic({"model": model.state_dict(), "epoch": 0, "val_mae": base["mae"], "val_rmse": base["rmse"],
+                         "args": _jsonable(args), "provenance": provenance(args, 0, base)}, best_path)
+            log.writerow([0, "nan", f"{base['loss']:.6f}", f"{base['mae']:.4f}", f"{base['rmse']:.4f}",
+                          f"{optimizer.param_groups[0]['lr']:.3e}", f"{time.perf_counter() - started:.1f}"])
+            log_file.flush()
+            free_gpu_cache(device)
+            print(f"starting weights on val: MAE {base['mae']:.2f}  RMSE {base['rmse']:.2f}", flush=True)
         for epoch in range(start_epoch, args.epochs + 1):
             model.set_frontend_trainable(epoch > args.freeze_frontend_epochs)
             started = time.perf_counter()
             loss = train_one_epoch(model, train_loader, optimizer, scaler, device, amp, args.max_steps)
             val = {"loss": float("nan"), "mae": float("nan"), "rmse": float("nan")}
             if epoch % args.val_every == 0 or epoch == args.epochs:
+                free_gpu_cache(device)
                 val = evaluate_counts(model, val_loader, device, amp)
+                free_gpu_cache(device)
                 scheduler.step(val["mae"])
                 if val["mae"] < best_mae:
                     best_mae, best_epoch = val["mae"], epoch

@@ -3,3 +3,5 @@
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-q"
+# Training tests save real checkpoints: a full run writes about 4 GB. Keep temp files only for failed tests.
+tmp_path_retention_policy = "failed"

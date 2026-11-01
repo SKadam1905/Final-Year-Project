@@ -34,6 +34,23 @@ def load_qnrf_mat(path: str | Path) -> np.ndarray:
     return np.asarray(loadmat(str(path))["annPoints"], np.float64).reshape(-1, 2)
 
 
+def load_jhu_gt(path: str | Path) -> np.ndarray:
+    """Head points from a JHU-CROWD++ gt file: one "x y w h o b" line per head (empty if nobody is there)."""
+    rows = [line.split() for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+    return np.asarray([row[:2] for row in rows], np.float64).reshape(-1, 2)
+
+
+def load_jhu_labels(path: str | Path) -> dict[str, dict]:
+    """A split's image_labels.txt ("name,count,scene,weather,distractor" per line), by image name without extension."""
+    labels = {}
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            name, count, scene, weather, distractor = (part.strip() for part in line.split(","))
+            labels[name] = {"count": int(float(count)), "scene": scene, "weather": int(weather),
+                            "distractor": distractor == "1"}
+    return labels
+
+
 @dataclass
 class PointAnnotation:
     image: str  # frame file name, e.g. frame_0001.jpg

@@ -48,7 +48,7 @@ def test_greyscale_images_become_three_channels(tmp_path):
 def test_training_code_uses_current_apis_and_separate_datasets():
     source = inspect.getsource(train_csrnet)
     assert "torch.cuda.amp" not in source and "torch.amp.GradScaler" in source and "torch.autocast" in source
-    plateau = re.search(r"ReduceLROnPlateau\((.*?)\)", source).group(1)
+    plateau = re.search(r"ReduceLROnPlateau\((.*?)\)", source, re.S).group(1)
     assert "verbose" not in plateau
     assert "random_split" not in source  # it would give train and validation the same (augmenting) transform
     assert re.search(r"DataLoader\(CrowdDataset\(train_samples, train=True", source)
