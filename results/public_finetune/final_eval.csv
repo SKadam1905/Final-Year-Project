@@ -1,0 +1,5 @@
+model,split,images,mae,rmse,mean_true_count,mean_predicted_count,images_tiled,seconds
+best,val,500,85.59,276.55,297.0,284.9,0,61
+best,test,1600,97.17,337.23,326.2,292.6,0,209
+published,val,500,101.79,368.03,297.0,253.8,0,59
+published,test,1600,116.79,481.27,326.2,268.8,0,196
