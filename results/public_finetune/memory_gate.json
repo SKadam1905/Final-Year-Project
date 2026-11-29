@@ -1,0 +1,42 @@
+{
+ "passed": true,
+ "reason": "commit stayed at least 2545 MB below the limit",
+ "margin_mb": 1500,
+ "commit_limit_mb": 20054,
+ "commit_free_at_start_mb": 4717,
+ "lowest_commit_free_mb": 2545,
+ "peak_commit_mb": 17509,
+ "run_uses_mb": 2924,
+ "phases": [
+  {
+   "phase": "startup",
+   "lowest_commit_free_mb": 4385,
+   "lowest_ram_free_mb": 893,
+   "peak_process_private_mb": 1081,
+   "peak_vram_reserved_mb": 82
+  },
+  {
+   "phase": "validation baseline",
+   "lowest_commit_free_mb": 3315,
+   "lowest_ram_free_mb": 496,
+   "peak_process_private_mb": 2198,
+   "peak_vram_reserved_mb": 598
+  },
+  {
+   "phase": "training",
+   "lowest_commit_free_mb": 2545,
+   "lowest_ram_free_mb": 371,
+   "peak_process_private_mb": 2924,
+   "peak_vram_reserved_mb": 948
+  },
+  {
+   "phase": "validation",
+   "lowest_commit_free_mb": 2584,
+   "lowest_ram_free_mb": 746,
+   "peak_process_private_mb": 2871,
+   "peak_vram_reserved_mb": 814
+  }
+ ],
+ "label": "batch 8, crop 256, longest side 1024, validation subset 200",
+ "checked": "2026-11-02 01:16"
+}

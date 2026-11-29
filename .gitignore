@@ -29,6 +29,16 @@ results/train.pid
 results/train_status.txt
 results/*.log
 results/demo.pids
+results/public_finetune/train_stdout.log
+results/public_finetune/train.pid
+results/public_finetune/train_status.txt
+results/public_finetune/last_crash.txt
+results/public_finetune/crashes.log
+results/public_finetune/memory_log.csv
+results/public_finetune/tonight.log
+results/public_finetune/tests/
+results/last_crash.txt
+results/memory_log.csv
 # frames of news footage with identifiable faces (ethics: do not publish raw frames)
 results/kumbh_check/*.jpg
 results/qa/

@@ -1,0 +1,4 @@
+split,images,heads,density_sum,worst_error_pct,worst_image,maps_over_1pct,longest_side_px,mean_size
+train,2272,844642,844642.0,1.1e-06,train_1002,0,2048,1177x746
+val,500,148504,148504.0,9.6e-07,val_4282,0,2048,1135x723
+test,1600,521859,521859.0,7.8e-07,test_1661,0,2048,1147x730

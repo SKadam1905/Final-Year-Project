@@ -23,16 +23,22 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
-import numpy as np
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # see ml.train_csrnet: saves about 350 MB of commit
 
-from app.csrnet_model import DensityEstimator
-from app.image_io import read_image, write_image
-from app.visualize import overlay_density
-from ml.annotations import load_shanghaitech_mat
-from ml.dataset_index import read_index
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
+
+from app.csrnet_model import DensityEstimator  # noqa: E402
+from app.image_io import read_image, write_image  # noqa: E402
+from app.visualize import overlay_density  # noqa: E402
+from ml.annotations import load_shanghaitech_mat  # noqa: E402
+from ml.dataset_index import read_index  # noqa: E402
+from ml.datasets import limit_longest_side  # noqa: E402
+from ml.tiled_forward import forward_density  # noqa: E402
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png"}
 
@@ -79,6 +85,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--split", default="test", help="with --data: which split to evaluate")
     p.add_argument("--out", type=Path, default=Path("ml") / "results")
     p.add_argument("--vis-every", type=int, default=10, help="save a heatmap for every Nth image (0 = none)")
+    p.add_argument("--max-side", type=int, help="limit each image's longest side, as validation did for this model "
+                                                "(ml.train_csrnet --val-max-side); the counts are unchanged")
     p.add_argument("--device", default="auto")
     p.add_argument("--no-amp", action="store_true")
     p.add_argument("--allow-pickle", action="store_true", help="needed for old checkpoints; trusted files only")
@@ -95,15 +103,20 @@ def main(argv=None) -> None:
     args.out.mkdir(parents=True, exist_ok=True)
 
     rows, errors = [], []
+    tiled = 0
     for i, item in enumerate(items):
-        image = read_image(item.image)
-        result = estimator.predict(image)
-        error = result.count - item.gt_count
+        image = limit_longest_side(read_image(item.image), args.max_side)
+        with torch.inference_mode():
+            out, used_tiles = forward_density(estimator.model, estimator.preprocess(image), estimator.device, estimator.amp)
+        tiled += used_tiles
+        density = out[0, 0].numpy()
+        count = float(density.sum())
+        error = count - item.gt_count
         errors.append(error)
-        rows.append([item.name, f"{item.gt_count:g}", f"{result.count:.2f}", f"{abs(error):.2f}"])
+        rows.append([item.name, f"{item.gt_count:g}", f"{count:.2f}", f"{abs(error):.2f}"])
         if args.vis_every and i % args.vis_every == 0:
-            name = f"{Path(item.name).stem}_gt{item.gt_count:.0f}_pred{result.count:.0f}.png"
-            write_image(args.out / "heatmaps" / name, overlay_density(image, result.density))
+            name = f"{Path(item.name).stem}_gt{item.gt_count:.0f}_pred{count:.0f}.png"
+            write_image(args.out / "heatmaps" / name, overlay_density(image, density))
 
     with open(args.out / "results.csv", "w", newline="") as f:
         writer = csv.writer(f)
@@ -113,7 +126,9 @@ def main(argv=None) -> None:
     errors_arr = np.asarray(errors)
     mae = float(np.abs(errors_arr).mean())
     rmse = math.sqrt(float((errors_arr**2).mean()))
-    print(f"{len(items)} images on {estimator.device}: MAE {mae:.2f}  RMSE {rmse:.2f}")
+    print(f"{len(items)} images on {estimator.device}: MAE {mae:.2f}  RMSE {rmse:.2f}"
+          + (f"  (longest side limited to {args.max_side} px)" if args.max_side else "")
+          + (f"  ({tiled} images needed tiles: out of GPU memory)" if tiled else ""))
     print("Paper (Li et al. 2018), ShanghaiTech Part A: MAE 68.2, RMSE 115.0")
     print(f"per-image results -> {args.out / 'results.csv'}")
 

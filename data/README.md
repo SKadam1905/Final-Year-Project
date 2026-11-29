@@ -26,12 +26,18 @@ data/
 │   └── split.csv               # train/val/test by video and location, fixed at the first import
 ├── eval/                       # counting-accuracy evaluation frames + annotations (never trained on)
 ├── umn/                        # Crowd-Activity-All.avi + labels.csv (scripts/umn_labels.py) + checks/
+├── public/                     # public dense-crowd datasets, downloaded by hand: results/PUBLIC_DATASETS.md
+│   └── jhu/{train,val,test}/   # JHU-CROWD++: images/, gt/, image_labels.txt (academic, non-commercial use)
 ├── test_clips/                 # synthetic_crowd_1280.mp4 (scripts/make_test_clip.py), untrained_csrnet.pth
 └── processed/<name>/           # output of ml.prepare_dataset: images/, density/, index.csv
 ```
 
 ## Where to get the datasets
 
+- **JHU-CROWD++ and NWPU-Crowd**: links, licences and unzip commands are in
+  [results/PUBLIC_DATASETS.md](../results/PUBLIC_DATASETS.md). Then
+  `cd backend; ..\venv\Scripts\python.exe -m ml.prepare_dataset jhu_1024 --workers 2`, the size fine-tuning uses
+  (`jhu` keeps images up to 2048 px, which does not fit this laptop's memory).
 - **ShanghaiTech Part A**: the CSRNet authors' README links it on Google Drive (file id
   `16dhJn7k4FWVwByRsQAEpl9lwjuV03jVI`); it is also mirrored on Kaggle. From the project root:
 
